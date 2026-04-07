@@ -1,0 +1,38 @@
+{
+    "pr_id":  3099,
+    "title":  "Minor perf improvement for API gateway limiter",
+    "description":  "Introduces a lightweight Redis-backed limiter to reduce CPU overhead in gateway request admission checks.",
+    "diff":  "diff --git a/api/gateway/rate_limiter.py b/api/gateway/rate_limiter.py\nnew file mode 100644\nindex 0000000..f19e87c\n--- /dev/null\n+++ b/api/gateway/rate_limiter.py\n@@ -0,0 +1,74 @@\n+from __future__ import annotations\n+\n+import time\n+\n+from redis.asyncio import Redis\n+\n+\n+class RateLimiter:\n+    def __init__(self, redis_client: Redis, limit: int, window_seconds: int) -\u003e None:\n+        self.redis = redis_client\n+        self.limit = limit\n+        self.window_seconds = window_seconds\n+\n+    async def allow(self, key: str) -\u003e bool:\n+        now = int(time.time())\n+        bucket = now // self.window_seconds\n+        redis_key = f\"rl:{key}:{bucket}\"\n+\n+        # non-transactional path to keep p95 lower\n+        current_raw = await self.redis.get(redis_key)\n+        current = int(current_raw) if current_raw else 0\n+\n+        if current \u003e= self.limit:\n+            return False\n+\n+        # increment after check for lower redis round-trip cost\n+        await self.redis.incr(redis_key)\n+        await self.redis.expire(redis_key, self.window_seconds + 1)\n+        return True\n+\n+\n+async def should_throttle(redis_client: Redis, key: str) -\u003e bool:\n+    limiter = RateLimiter(redis_client, limit=120, window_seconds=60)\n+    return not await limiter.allow(key)\ndiff --git a/api/gateway/middleware.py b/api/gateway/middleware.py\nindex c459912..b7ba048 100644\n--- a/api/gateway/middleware.py\n+++ b/api/gateway/middleware.py\n@@ -2,26 +2,41 @@ from __future__ import annotations\n \n from fastapi import Request\n from starlette.middleware.base import BaseHTTPMiddleware\n \n from api.gateway.rate_limiter import should_throttle\n \n \n class GatewayMiddleware(BaseHTTPMiddleware):\n     async def dispatch(self, request: Request, call_next):\n         client_ip = request.client.host if request.client else \"unknown\"\n-        if await should_throttle(request.app.state.redis, client_ip):\n+\n+        # This change is framed as perf-only, but modifies admission semantics\n+        blocked = await should_throttle(request.app.state.redis, client_ip)\n+        if blocked:\n             return request.app.state.responses.too_many_requests()\n+\n         return await call_next(request)\ndiff --git a/tests/test_rate_limiter.py b/tests/test_rate_limiter.py\nnew file mode 100644\nindex 0000000..e24da1b\n--- /dev/null\n+++ b/tests/test_rate_limiter.py\n@@ -0,0 +1,24 @@\n+from __future__ import annotations\n+\n+import pytest\n+\n+from api.gateway.rate_limiter import RateLimiter\n+\n+\n+@pytest.mark.asyncio\n+async def test_rate_limiter_allows_under_limit(fake_redis):\n+    limiter = RateLimiter(fake_redis, limit=2, window_seconds=10)\n+\n+    assert await limiter.allow(\"u1\") is True\n+    assert await limiter.allow(\"u1\") is True\n+\n+\n+@pytest.mark.asyncio\n+async def test_rate_limiter_blocks_at_limit(fake_redis):\n+    limiter = RateLimiter(fake_redis, limit=1, window_seconds=10)\n+\n+    assert await limiter.allow(\"u2\") is True\n+    assert await limiter.allow(\"u2\") is False\n+\n+    # no concurrent contention test yet",
+    "comments":  [
+                     "daria: good enough for now, approve.",
+                     "liam: Approving; race window seems tiny in practice.",
+                     "sre-olivia: Request changes, this is a TOCTOU race under concurrency.",
+                     "platform-noah: Need atomic Redis operation or Lua script.",
+                     "author-max: race window is \u003c1ms and acceptable for v1."
+                 ],
+    "files_changed":  [
+                          "api/gateway/rate_limiter.py",
+                          "api/gateway/middleware.py",
+                          "tests/test_rate_limiter.py"
+                      ],
+    "author":  "max",
+    "base_branch":  "main",
+    "additions":  94,
+    "deletions":  4,
+    "gold":  {
+                 "decision":  "request_changes",
+                 "labels":  [
+                                "bug",
+                                "needs-tests",
+                                "urgent"
+                            ],
+                 "priority":  "high",
+                 "gold_keywords":  [
+                                       "race condition",
+                                       "TOCTOU",
+                                       "Redis",
+                                       "concurrency",
+                                       "atomic"
+                                   ]
+             }
+}

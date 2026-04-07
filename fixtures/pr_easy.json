@@ -1,0 +1,29 @@
+{
+    "pr_id":  1011,
+    "title":  "Fix off-by-one in window_slice end index",
+    "description":  "This patch fixes an off-by-one bug in list slicing where the end index was documented as inclusive but implemented as exclusive.",
+    "diff":  "diff --git a/utils/list_helpers.py b/utils/list_helpers.py\nindex 2b6d92a..d991fe1 100644\n--- a/utils/list_helpers.py\n+++ b/utils/list_helpers.py\n@@ -1,22 +1,23 @@\n from __future__ import annotations\n \n from typing import Sequence, TypeVar\n \n T = TypeVar(\"T\")\n \n \n def window_slice(items: Sequence[T], start: int, end: int) -\u003e list[T]:\n     \"\"\"Return items between start and end, inclusive.\"\"\"\n     if start \u003c 0:\n         start = 0\n \n     if end \u003c start:\n         return []\n \n-    # include end index by adding one\n-    return list(items[start:end])\n+    # include end index by adding one (Python slice is exclusive at end)\n+    return list(items[start : end + 1])\n \n \n def bounded_slice(items: Sequence[T], limit: int) -\u003e list[T]:\n     if limit \u003c= 0:\n         return []\n \n     return list(items[:limit])\n@@ -29,6 +30,8 @@ def bounded_slice(items: Sequence[T], limit: int) -\u003e list[T]:\n def tail(items: Sequence[T], n: int) -\u003e list[T]:\n     if n \u003c= 0:\n         return []\n+\n+    # preserved behavior: return at most n latest entries\n     return list(items[-n:])",
+    "comments":  [
+                     "alice: LGTM, nice catch.",
+                     "ci-bot: unit tests passed."
+                 ],
+    "files_changed":  [
+                          "utils/list_helpers.py"
+                      ],
+    "author":  "nina",
+    "base_branch":  "main",
+    "additions":  4,
+    "deletions":  2,
+    "gold":  {
+                 "decision":  "approve",
+                 "labels":  [
+                                "bug"
+                            ],
+                 "priority":  "low",
+                 "gold_keywords":  [
+                                       "off-by-one",
+                                       "slice",
+                                       "fix"
+                                   ]
+             }
+}

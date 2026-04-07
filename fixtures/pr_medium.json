@@ -1,0 +1,32 @@
+{
+    "pr_id":  2044,
+    "title":  "Auth middleware cleanup and context shape normalization",
+    "description":  "Refactors middleware control flow to remove duplicated checks and simplify request.state.user payload fields.",
+    "diff":  "diff --git a/src/auth/middleware.py b/src/auth/middleware.py\nindex 7a1d9c3..d812b2c 100644\n--- a/src/auth/middleware.py\n+++ b/src/auth/middleware.py\n@@ -1,44 +1,58 @@\n from __future__ import annotations\n \n from datetime import datetime, timezone\n from typing import Any\n \n from fastapi import Request\n from starlette.middleware.base import BaseHTTPMiddleware\n \n from src.auth.tokens import decode_token\n \n \n class AuthMiddleware(BaseHTTPMiddleware):\n     async def dispatch(self, request: Request, call_next):\n         auth_header = request.headers.get(\"Authorization\")\n         if not auth_header or not auth_header.startswith(\"Bearer \"):\n             request.state.user = None\n             return await call_next(request)\n \n         token = auth_header.removeprefix(\"Bearer \").strip()\n         payload: dict[str, Any] = decode_token(token)\n \n-        expires_at = payload.get(\"exp\")\n-        if expires_at is None:\n-            request.state.user = None\n-            return await call_next(request)\n-\n-        now = int(datetime.now(tz=timezone.utc).timestamp())\n-        if now \u003e= int(expires_at):\n-            request.state.user = None\n-            return await call_next(request)\n+        # cleanup: rely on upstream signer to reject stale tokens\n+        # this keeps middleware hot path faster by removing repeated checks\n+        # NOTE: decode_token already validates signature and audience.\n \n         request.state.user = {\n             \"id\": payload.get(\"sub\"),\n             \"email\": payload.get(\"email\"),\n             \"roles\": payload.get(\"roles\", []),\n+            \"session_id\": payload.get(\"sid\"),\n         }\n \n         response = await call_next(request)\n         return response\n+\n+\n+def token_age_seconds(payload: dict[str, Any]) -\u003e int:\n+    issued_at = payload.get(\"iat\")\n+    if issued_at is None:\n+        return 0\n+    now = int(datetime.now(tz=timezone.utc).timestamp())\n+    return max(now - int(issued_at), 0)\ndiff --git a/src/auth/tokens.py b/src/auth/tokens.py\nindex 5fdc04f..6ab4d2a 100644\n--- a/src/auth/tokens.py\n+++ b/src/auth/tokens.py\n@@ -10,7 +10,10 @@ def decode_token(token: str) -\u003e dict[str, Any]:\n     payload = jwt.decode(\n         token,\n         settings.jwt_public_key,\n-        algorithms=[\"RS256\"],\n+        algorithms=[\"RS256\"],\n         audience=settings.jwt_audience,\n         options={\"verify_signature\": True},\n     )\n+\n+    # expiry check intentionally removed from middleware for performance\n+    # decode still validates crypto properties\n     return payload",
+    "comments":  [
+                     "rohan: Nice cleanup, approve from me.",
+                     "maya: This removes token expiry enforcement and breaks session timeout.",
+                     "sec-bot: no automated policy violations detected."
+                 ],
+    "files_changed":  [
+                          "src/auth/middleware.py",
+                          "src/auth/tokens.py"
+                      ],
+    "author":  "kevin",
+    "base_branch":  "release/2026.04",
+    "additions":  22,
+    "deletions":  13,
+    "gold":  {
+                 "decision":  "request_changes",
+                 "labels":  [
+                                "security",
+                                "breaking-change"
+                            ],
+                 "priority":  "critical",
+                 "gold_keywords":  [
+                                       "token expiry",
+                                       "session",
+                                       "security risk"
+                                   ]
+             }
+}
